@@ -1,0 +1,197 @@
+/* Reset & base */
+*, *::before, *::after {
+	box-sizing: border-box;
+	margin: 0;
+	padding: 0;
+}
+
+html, body {
+	height: 100vh;
+	margin: 0;
+	font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+	font-size: 14px;
+	background: var(--joplin-background-color, #fff);
+	color: var(--joplin-color, #333);
+}
+
+#fanfold-root {
+	display: flex;
+	flex-direction: column;
+	height: 100vh;
+	overflow: hidden;
+}
+
+/* ---- Toolbar ---- */
+#fanfold-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--joplin-divider-color, #ddd);
+	background: var(--joplin-background-color2, #f5f5f5);
+	position: sticky;
+	top: 0;
+	z-index: 10;
+	flex-shrink: 0;
+}
+
+#search-input {
+	flex: 1;
+	padding: 6px 10px;
+	border: 1px solid var(--joplin-divider-color, #ccc);
+	border-radius: 4px;
+	background: var(--joplin-background-color, #fff);
+	color: var(--joplin-color, #333);
+	font-size: 13px;
+}
+
+#search-input:focus {
+	outline: none;
+	border-color: var(--joplin-color-highlight, #1a73e8);
+}
+
+#note-count {
+	font-size: 11px;
+	color: var(--joplin-color-faded, #999);
+}
+
+#new-note-btn {
+	padding: 6px 12px;
+	background: var(--joplin-color-highlight, #1a73e8);
+	color: #fff;
+	border: none;
+	border-radius: 4px;
+	cursor: pointer;
+	font-size: 13px;
+	white-space: nowrap;
+}
+
+#new-note-btn:hover {
+	opacity: 0.85;
+}
+
+/* ---- Notes container ---- */
+#notes-container {
+	flex: 1;
+	overflow-y: auto;
+	padding: 12px;
+}
+
+.loading, .empty-state {
+	text-align: center;
+	color: var(--joplin-color-faded, #888);
+	padding: 40px 0;
+}
+
+/* ---- Note card ---- */
+.note-card {
+	background: var(--joplin-background-color, #fff);
+	border: 1px solid var(--joplin-divider-color, #e0e0e0);
+	border-radius: 6px;
+	margin-bottom: 10px;
+	overflow: hidden;
+	transition: box-shadow 0.15s ease;
+}
+
+.note-card:hover {
+	box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.note-card.editing {
+	border-color: var(--joplin-color-highlight, #1a73e8);
+	box-shadow: 0 2px 12px rgba(26,115,232,0.15);
+}
+
+/* ---- Note header ---- */
+.note-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--joplin-divider-color, #e8e8e8);
+	background: var(--joplin-background-color2, #fafafa);
+}
+
+.note-title-input {
+	flex: 1;
+	border: none;
+	background: transparent;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--joplin-color, #333);
+	outline: none;
+	padding: 2px 4px;
+	border-radius: 3px;
+}
+
+.note-title-input:focus {
+	background: var(--joplin-background-color, #fff);
+	box-shadow: 0 0 0 1px var(--joplin-color-highlight, #1a73e8);
+}
+
+.note-date {
+	font-size: 11px;
+	color: var(--joplin-color-faded, #999);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+/* ---- Body preview ---- */
+.note-body-placeholder {
+	padding: 10px 14px;
+	cursor: text;
+	color: var(--joplin-color, #444);
+	font-size: 12px;
+	line-height: 1.5;
+	max-height: 5em;
+	overflow: hidden;
+}
+
+.note-body-placeholder.empty {
+	color: var(--joplin-color-faded, #aaa);
+	font-style: italic;
+}
+
+.note-body-placeholder:hover {
+	background: var(--joplin-background-color2, #f9f9f9);
+}
+
+/* ---- Inline editor (contenteditable) ---- */
+.note-editor {
+	display: block;
+	width: 100%;
+	min-height: 120px;
+	padding: 10px 14px;
+	border: none;
+	outline: none;
+	font-size: 13px;
+	line-height: 1.6;
+	background: var(--joplin-background-color, #fff);
+	color: var(--joplin-color, #333);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+/* ---- Bottom bar ---- */
+#fanfold-bottom-bar {
+	padding: 10px 12px;
+	border-top: 1px solid var(--joplin-divider-color, #ddd);
+	background: var(--joplin-background-color2, #f5f5f5);
+	flex-shrink: 0;
+}
+
+#new-note-bottom-btn {
+	width: 100%;
+	padding: 8px;
+	background: transparent;
+	border: 1px dashed var(--joplin-divider-color, #ccc);
+	border-radius: 4px;
+	color: var(--joplin-color-faded, #888);
+	cursor: pointer;
+	font-size: 13px;
+}
+
+#new-note-bottom-btn:hover {
+	border-color: var(--joplin-color-highlight, #1a73e8);
+	color: var(--joplin-color-highlight, #1a73e8);
+}
