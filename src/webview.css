@@ -113,7 +113,7 @@ html, body {
 	padding: 12px;
 }
 
-#load-older-btn {
+.load-more-btn {
 	display: block;
 	width: 100%;
 	padding: 8px;
@@ -126,7 +126,12 @@ html, body {
 	font-size: 12px;
 }
 
-#load-older-btn:hover {
+#load-newer-btn {
+	margin-bottom: 0;
+	margin-top: 10px;
+}
+
+.load-more-btn:hover {
 	border-color: var(--joplin-color-highlight, #1a73e8);
 	color: var(--joplin-color-highlight, #1a73e8);
 }

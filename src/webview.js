@@ -26,7 +26,7 @@ let didInitialScroll = false;
 // keystroke is what makes search feel slow, so we cap it and let the user
 // pull in older notes on demand.
 const RENDER_CHUNK = 400;
-let renderLimit = RENDER_CHUNK;
+let windowStart = null; // null pins the window to the newest end of the stream
 
 // ---------------------------------------------------------------------------
 // Text extraction
@@ -259,7 +259,34 @@ function renderNotebookChip() {
 }
 
 function resetRenderWindow() {
-	renderLimit = RENDER_CHUNK;
+	windowStart = null;
+}
+
+// The slice of the visible list currently in the DOM. windowStart === null
+// pins the window to the newest end of the stream.
+function currentWindow(len) {
+	const maxStart = Math.max(0, len - RENDER_CHUNK);
+	const start = windowStart === null
+		? maxStart
+		: Math.max(0, Math.min(windowStart, maxStart));
+	return { start, end: Math.min(len, start + RENDER_CHUNK) };
+}
+
+// Re-render, keeping whichever note the user was looking at in the same
+// on-screen position.
+function shiftWindow(newStart) {
+	const container = getContainer();
+	const anchor = container.querySelector('.note-card');
+	const anchorId = anchor ? anchor.dataset.noteId : null;
+	const before = anchor ? anchor.getBoundingClientRect().top : 0;
+
+	windowStart = newStart;
+	fullRender();
+
+	if (anchorId) {
+		const still = container.querySelector(`.note-card[data-note-id="${anchorId}"]`);
+		if (still) container.scrollTop += still.getBoundingClientRect().top - before;
+	}
 }
 
 function fullRender() {
@@ -279,31 +306,31 @@ function fullRender() {
 	}
 
 	// Notes are ascending (oldest first), so the tail is the most recent — that
-	// is what we keep in the DOM and where the stream should open.
-	const hiddenCount = Math.max(0, list.length - renderLimit);
-	const shown = hiddenCount ? list.slice(hiddenCount) : list;
+	// is where the stream opens. The window slides rather than growing, so the
+	// DOM stays bounded no matter how far back the user jumps.
+	const { start, end } = currentWindow(list.length);
+	const olderCount = start;
+	const newerCount = list.length - end;
 
-	const olderBtn = hiddenCount
-		? `<button id="load-older-btn">↑ Load ${Math.min(RENDER_CHUNK, hiddenCount)} older notes (${hiddenCount} hidden)</button>`
+	const olderBtn = olderCount
+		? `<button id="load-older-btn" class="load-more-btn">↑ ${Math.min(RENDER_CHUNK, olderCount)} older (${olderCount.toLocaleString()} above)</button>`
+		: '';
+	const newerBtn = newerCount
+		? `<button id="load-newer-btn" class="load-more-btn">↓ ${Math.min(RENDER_CHUNK, newerCount)} newer (${newerCount.toLocaleString()} below)</button>`
 		: '';
 
 	container.innerHTML =
 		olderBtn +
-		shown.map(n => buildCard(n, n.id === activeNoteId ? n._editorBody : null)).join('');
+		list.slice(start, end).map(n => buildCard(n, n.id === activeNoteId ? n._editorBody : null)).join('') +
+		newerBtn;
 
-	const btn = document.getElementById('load-older-btn');
-	if (btn) {
-		btn.addEventListener('click', () => {
-			const anchor = container.querySelector('.note-card');
-			const before = anchor ? anchor.getBoundingClientRect().top : 0;
-			renderLimit += RENDER_CHUNK;
-			fullRender();
-			// Keep the note the user was looking at under the cursor
-			if (anchor) {
-				const still = container.querySelector(`.note-card[data-note-id="${anchor.dataset.noteId}"]`);
-				if (still) container.scrollTop += still.getBoundingClientRect().top - before;
-			}
-		});
+	const older = document.getElementById('load-older-btn');
+	if (older) {
+		older.addEventListener('click', () => shiftWindow(Math.max(0, start - RENDER_CHUNK)));
+	}
+	const newer = document.getElementById('load-newer-btn');
+	if (newer) {
+		newer.addEventListener('click', () => shiftWindow(start + RENDER_CHUNK));
 	}
 }
 
@@ -339,22 +366,32 @@ function scrollToNote(noteId, smooth) {
 	const pos = list.findIndex(n => n.id === noteId);
 	if (pos < 0) return false;
 
-	const fromEnd = list.length - pos;
-	if (fromEnd > renderLimit) {
-		// Expanding re-renders the stream, which would tear down an open editor
-		// and drop the caret. Leave the user where they are instead.
+	let moved = false;
+	const { start, end } = currentWindow(list.length);
+	if (pos < start || pos >= end) {
+		// Re-rendering tears down an open editor and drops the caret. Leave the
+		// user where they are instead.
 		if (activeNoteId) return false;
-		renderLimit = Math.ceil(fromEnd / RENDER_CHUNK) * RENDER_CHUNK;
+		// Centre the window on the target rather than stretching back to it —
+		// stretching would put every note between here and the end in the DOM.
+		windowStart = Math.max(0, pos - Math.floor(RENDER_CHUNK / 2));
 		fullRender();
+		moved = true;
 	}
 
 	const card = getContainer().querySelector(`.note-card[data-note-id="${noteId}"]`);
 	if (!card) return false;
-	card.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+	// Animating across a window we just rebuilt is slow and pointless — the
+	// user was nowhere near this position a moment ago.
+	card.scrollIntoView({ behavior: smooth && !moved ? 'smooth' : 'auto', block: 'center' });
 	return true;
 }
 
 function scrollToBottom() {
+	if (windowStart !== null) {
+		windowStart = null;
+		fullRender();
+	}
 	const container = getContainer();
 	container.scrollTop = container.scrollHeight;
 }
@@ -418,7 +455,7 @@ async function deactivateEditor(noteId) {
 function onContainerClick(e) {
 	if (e.target.classList.contains('note-editor')) return;
 	if (e.target.classList.contains('note-title-input')) return;
-	if (e.target.id === 'load-older-btn') return;
+	if (e.target.classList.contains('load-more-btn')) return;
 
 	const card = e.target.closest('.note-card');
 	if (!card) return;
@@ -613,7 +650,7 @@ async function applyContext(ctx) {
 // current notebook/note selection on a timer. applyContext() returns
 // immediately when nothing changed, and readContext() on the plugin side only
 // reads Joplin's in-memory store, so an idle poll costs close to nothing.
-const CONTEXT_POLL_MS = 400;
+const CONTEXT_POLL_MS = 250;
 let contextPollBusy = false;
 
 async function pollContext() {

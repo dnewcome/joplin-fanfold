@@ -91,7 +91,11 @@ Queries containing Joplin search operators (`tag:`, `notebook:`, `title:` …) c
 
 ### Render window
 
-Only the most recent 400 matching cards are kept in the DOM at once. This is the other half of making search feel instant — matching is cheap, but painting several thousand cards per keystroke is not. When notes are hidden, a **Load older notes** button appears at the top of the stream and pulls in the next chunk, preserving scroll position so the note you were reading stays under the cursor.
+Only 400 cards are kept in the DOM at once. This is the other half of making search feel instant — matching is cheap, but painting several thousand cards is not. The window opens at the newest end of the stream, and **older** / **newer** buttons page it in either direction, preserving scroll position so the note you were reading stays under the cursor.
+
+The window **slides rather than grows**. This matters more than it sounds: an earlier version kept "the most recent N" and stretched N backwards to reach a jump target, so selecting an old note put every note between it and the end into the DOM — on an 18,000-note library, jumping near the top rendered all 18,000 cards and took seconds. Jumping now recentres the window on the target instead, so a jump costs the same no matter how far it goes.
+
+Scrolls that follow a window rebuild are instant rather than animated. Smooth scrolling is only used when the target is already rendered, since animating across a window the user wasn't looking at a moment ago just adds delay.
 
 ### Selection tracking
 
@@ -139,7 +143,9 @@ package.json
 
 - **Note title chrome**: Joplin renders the currently-selected note's title above the editor area as its own UI element. This cannot be hidden from a plugin without targeting internal CSS class names that are subject to change.
 
-- **Startup cost with large libraries**: search and rendering are now bounded, but the initial `loadAll` still pulls every note body in one pass. With a very large library that first load is the remaining slow step. Streaming the corpus in pages and indexing incrementally would fix it.
+- **Startup cost with large libraries**: search and rendering are now bounded, but the initial `loadAll` still pulls every note body in one pass and indexes it. On an 18,000-note library that first load is the remaining slow step. Streaming the corpus in pages and indexing incrementally would fix it.
+
+- **Paging is manual**: moving beyond the 400-card window needs a button click rather than just scrolling. Proper virtual scrolling — swapping the window as the scroll position moves — would make it continuous, at the cost of managing scroll anchoring by hand.
 
 - **Sub-notebooks are not included**: filtering to a notebook shows only the notes directly in it, matching Joplin's own default. Rolling up descendant notebooks would need the folder tree walked (the folder list is already loaded for this).
 
