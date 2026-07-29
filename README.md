@@ -28,12 +28,21 @@ This produces `publish/com.dnewcome.joplin-fanfold.jpl`.
 
 ## Usage
 
-Once activated, the fanfold view replaces the editor area with a scrollable list of all your notes, sorted oldest-first. Each note is shown as a card with its title and a plain-text preview of the first ~300 characters.
+Once activated, the fanfold view replaces the editor area with a scrollable list of your notes, sorted oldest-first — so the newest note is at the bottom, and the stream opens there. Each note is shown as a card with its title and a plain-text preview of the first ~300 characters.
 
 - **Read a note**: scroll through the list and read note previews inline
 - **Edit a note**: click any card to open it for inline editing; click away to save and collapse it back to preview
 - **Add a note**: click the **New Note** button at the bottom of the list; the new note opens immediately for editing
-- **Search**: type in the search bar to filter notes using Joplin's full-text search
+- **Search**: type in the search bar — results filter as you type, with no perceptible delay
+
+### Following the sidebar
+
+Fanfold tracks what you select in Joplin's own UI:
+
+- **Selecting a notebook** filters the stream to that notebook's notes. A bar under the search box shows which notebook you're in, with a **Show all notes** button to widen back out to everything. That choice sticks until you toggle it back.
+- **Selecting a note** in the note list scrolls that note into view in the stream and frames it with a highlight. The stream itself stays intact — the selected note is located, not isolated.
+
+New notes are created in whichever notebook the stream is currently filtered to, so they land where you can see them.
 
 ---
 
@@ -62,7 +71,37 @@ Fanfold uses Joplin's Editor Plugin API (`joplin.views.editors`) to take over th
 
 ### Data loading
 
-On startup, all notes are fetched from the Joplin data API, sorted ascending by `user_created_time`. Note bodies are loaded upfront so that previews (plain text, first ~300 characters with HTML stripped) are immediately available without further round-trips.
+On startup a single `loadAll` round-trip fetches every note (bodies included), the notebook list, and the current selection context. Notes are sorted ascending by `user_created_time`. Loading bodies upfront is what makes both previews and search instant — nothing else needs a round-trip.
+
+Plain text is extracted from note HTML with a regex rather than by assigning to `innerHTML`. This is faster over the whole corpus, and it avoids handing untrusted note markup to the parser, which would try to resolve `<img>` sources. The extracted text is cached per note and reused by both the search index and the card previews.
+
+### Search index
+
+Plain-text queries never leave the webview. At load time an inverted index is built over every note's title and body:
+
+- **Postings**: `Map<token, noteIndex[]>`, built from a lowercased alphanumeric tokenization
+- **Prefix lookup**: tokens are kept in a sorted array; a binary search finds the lower bound for the typed prefix, then walks forward while tokens still share it. So `fan` matches `fanfold` and results narrow as you type.
+- **Multi-term queries** intersect the per-term result sets (AND semantics)
+
+Because matching is prefix-based rather than substring-based, `e` matches notes containing a word *starting with* `e`, not every note containing the letter.
+
+The index is marked dirty on any edit, create, or title change, and rebuilt lazily on the next search — edits are far rarer than keystrokes, so a full rebuild there is cheaper than maintaining incremental postings.
+
+Queries containing Joplin search operators (`tag:`, `notebook:`, `title:` …) can't be answered locally, so those fall through to the server-side search API and keep a short debounce. Everything else renders synchronously on each keystroke.
+
+### Render window
+
+Only the most recent 400 matching cards are kept in the DOM at once. This is the other half of making search feel instant — matching is cheap, but painting several thousand cards per keystroke is not. When notes are hidden, a **Load older notes** button appears at the top of the stream and pulls in the next chunk, preserving scroll position so the note you were reading stays under the cursor.
+
+### Selection tracking
+
+Joplin's plugin API has no folder-selection event, so context is read via `joplin.workspace.selectedFolder()` and `selectedNoteIds()`.
+
+The webview **pulls** this on a 400 ms timer rather than having the plugin push it. Pushing is the obvious design and it does not work: the first context arrives fine (it rides along with `loadAll`, which is a pull), but every subsequent push is silently dropped, so the stream filters correctly on load and then never updates again. See the note on message direction above — this is the same fire-and-forget limitation, and it is easy to rediscover the hard way.
+
+An idle poll is close to free: `readContext()` only reads Joplin's in-memory store, and the webview returns immediately when neither the notebook nor the selected note has changed.
+
+Structural re-renders flush any open editor first, and a card being actively edited is never repainted — recreating the `contenteditable` would discard the caret.
 
 ### Lazy editor
 
@@ -74,9 +113,7 @@ Auto-save triggers on blur and on `Ctrl+S`.
 
 All data flows as request/response pairs via `webviewApi.postMessage()` from the webview to the plugin. The plugin-to-webview `postMessage` is intentionally not used for data delivery because it is fire-and-forget and unreliable for responses. The webview initiates all data requests; the plugin responds synchronously within the message handler.
 
-### Search
-
-Search is delegated to Joplin's full-text search API rather than client-side title filtering, so it matches note body content as well.
+The reverse direction is used only for unsolicited events where a dropped message is harmless: selection-context updates, external note updates, and the focus-search command.
 
 ### File structure
 
@@ -102,7 +139,11 @@ package.json
 
 - **Note title chrome**: Joplin renders the currently-selected note's title above the editor area as its own UI element. This cannot be hidden from a plugin without targeting internal CSS class names that are subject to change.
 
-- **Performance with large libraries**: all note bodies are loaded upfront for previews. With thousands of notes this could be slow. Lazy/paginated loading using `IntersectionObserver` would help.
+- **Startup cost with large libraries**: search and rendering are now bounded, but the initial `loadAll` still pulls every note body in one pass. With a very large library that first load is the remaining slow step. Streaming the corpus in pages and indexing incrementally would fix it.
+
+- **Sub-notebooks are not included**: filtering to a notebook shows only the notes directly in it, matching Joplin's own default. Rolling up descendant notebooks would need the folder tree walked (the folder list is already loaded for this).
+
+- **Search is prefix-based**: `fan` finds `fanfold`, but `fold` does not. Substring matching would need a suffix structure or an n-gram index; Joplin's own search has the same prefix behaviour.
 
 - **No attachment or image support**: images and file attachments embedded in notes won't render correctly in the `contenteditable` editor.
 
