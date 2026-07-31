@@ -126,6 +126,19 @@ joplin.plugins.register({
 				case 'getContext':
 					return await readContext();
 
+				// The folder list can change after startup (new notebooks), so the
+				// command palette refreshes it when it opens.
+				case 'getFolders':
+					return await getFolders();
+
+				case 'moveNote':
+					await joplin.data.put(
+						['notes', message.noteId],
+						null,
+						{ parent_id: message.folderId },
+					);
+					return { ok: true };
+
 				case 'getNoteBody': {
 					const note = await joplin.data.get(
 						['notes', message.noteId],
@@ -210,9 +223,18 @@ joplin.plugins.register({
 			},
 		});
 
+		await joplin.commands.register({
+			name: 'fanfoldCommandPalette',
+			label: 'Fanfold: Command palette',
+			execute: async () => {
+				editors.postMessage(handle, { name: 'openPalette' });
+			},
+		});
+
 		await joplin.views.menus.create('fanfoldMenu', 'Fanfold', [
 			{ commandName: 'showFanfold' },
 			{ commandName: 'fanfoldFocusSearch' },
+			{ commandName: 'fanfoldCommandPalette' },
 		]);
 	},
 });

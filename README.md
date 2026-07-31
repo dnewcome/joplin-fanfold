@@ -44,20 +44,44 @@ Fanfold tracks what you select in Joplin's own UI:
 
 New notes are created in whichever notebook the stream is currently filtered to, so they land where you can see them.
 
+### Command palette
+
+`Ctrl+/` opens a command palette over the stream. Type to filter, `↑`/`↓` to choose, `Enter` to run, `Esc` to close.
+
+| Command | Does |
+|---|---|
+| `/move` | Move the current note to another notebook |
+| `/new` | Create a note at the bottom of the stream |
+| `/search` | Focus the search bar |
+| `/all` / `/filter` | Toggle the notebook filter |
+
+`/move` opens a second step listing every notebook by full path (`Work / Logs`). Notebooks you have moved notes to recently sort to the top, so repeated filing is a few keystrokes: `Ctrl+/`, `m`, `Enter`, first letters of the notebook, `Enter`. `Backspace` on an empty notebook filter steps back to the command list.
+
+The note a command acts on is the one you are editing; failing that, the one selected in Joplin's note list; failing that, the topmost note in view — so the palette works while you are just scrolling. The palette header names the note before you commit to anything.
+
+Opening the palette while editing does not close the editor. When the palette closes, focus and the caret return to where they were — unless the command moved the note out of the current filter, in which case its card is gone.
+
 ---
 
 ## Keyboard Shortcuts
 
 | Shortcut | Context | Action |
 |---|---|---|
+| `Ctrl+/` | Fanfold view focused | Open the command palette |
 | `Ctrl+F` | Fanfold view focused | Focus the search bar |
 | `Escape` | Search bar focused | Clear search and show all notes |
 | `Ctrl+S` | Editing a note | Save immediately |
 | `Escape` | Editing a note | Save and collapse the editor |
+| `↑` `↓` `Enter` `Esc` | Command palette open | Choose, run, close |
+| `Backspace` | Palette, empty notebook filter | Back to the command list |
 
-### Global Ctrl+F
+### Why Ctrl+/ and not a bare slash
 
-When focus is outside the fanfold view (e.g. in the sidebar), `Ctrl+F` won't reach the webview. As a workaround, manually map the command **"Fanfold: Focus search bar"** to `Ctrl+F` in **Tools → Options → Keyboard Shortcuts**. The menu item **Fanfold → Focus search bar** also works as a fallback.
+Most editors open a command menu on a bare `/` typed at the start of a line. Fanfold cannot: the stream is one continuous editing surface, so there is no "outside the text" for a slash to mean something else in, and a slash has to stay typeable everywhere. `Ctrl+/` is unambiguous in any context. The commands still read as `/move`, `/new` and so on, and the palette input is pre-filled with `/` so typing continues the command.
+
+### Global Ctrl+F and Ctrl+/
+
+When focus is outside the fanfold view (e.g. in the sidebar), these won't reach the webview. As a workaround, manually map the commands **"Fanfold: Focus search bar"** and **"Fanfold: Command palette"** in **Tools → Options → Keyboard Shortcuts**. The **Fanfold** menu items also work as a fallback.
 
 This is a known limitation of Joplin's plugin API — plugins can register commands but cannot set default keybindings.
 
@@ -107,6 +131,16 @@ An idle poll is close to free: `readContext()` only reads Joplin's in-memory sto
 
 Structural re-renders flush any open editor first, and a card being actively edited is never repainted — recreating the `contenteditable` would discard the caret.
 
+### Command palette
+
+Matching is two-tier. A whole-query substring hit always outranks a scattered subsequence hit, with extra weight for hits at a word start. The subsequence fallback is what makes initialisms work (`wl` → `Work / Logs`), but on its own it ranks badly: matching greedily left-to-right, `notes` latches onto the `n` in "Personal" and scores `Personal / Notes` as a near-miss. Checking for the literal substring first fixes that, and also makes `mv` find `/move` via its alias list rather than surfacing every notebook with an m and a v in it.
+
+Command labels are scored separately from their aliases and weighted above them, so typing `notes` prefers a notebook actually called Notes over `/move`, which merely lists "notebook" as an alias.
+
+The note a command targets is resolved once, when the palette opens — not per keystroke. Locating it walks the rendered cards, and a target that drifted while you typed would be worse than one that is simply wrong and visible in the header.
+
+Opening the palette pulls focus out of the `contenteditable`, which would normally trigger the blur-to-save path and tear the editor down. A flag suppresses that while the palette is up, and the caret position is saved and restored on close — except after a repaint, where the saved range points at detached nodes and plain focus is the best available.
+
 ### Lazy editor
 
 Only one `contenteditable` div is active at a time. Clicking a card swaps in the editor for that card; clicking away (blur) commits the save via the data API and collapses the card back to its preview. This keeps DOM complexity low while still feeling like a live editing surface.
@@ -146,6 +180,10 @@ package.json
 - **Startup cost with large libraries**: search and rendering are now bounded, but the initial `loadAll` still pulls every note body in one pass and indexes it. On an 18,000-note library that first load is the remaining slow step. Streaming the corpus in pages and indexing incrementally would fix it.
 
 - **Paging is manual**: moving beyond the 400-card window needs a button click rather than just scrolling. Proper virtual scrolling — swapping the window as the scroll position moves — would make it continuous, at the cost of managing scroll anchoring by hand.
+
+- **The palette moves one note at a time**: there is no multi-select. Filing a batch means repeating `Ctrl+/` per note, though the recently-used ordering makes each repeat short.
+
+- **No undo for a move**: moving is immediate and the only way back is another `/move`. The toast names the destination so at least the mistake is visible.
 
 - **Sub-notebooks are not included**: filtering to a notebook shows only the notes directly in it, matching Joplin's own default. Rolling up descendant notebooks would need the folder tree walked (the folder list is already loaded for this).
 

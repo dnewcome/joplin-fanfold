@@ -251,10 +251,7 @@ function renderNotebookChip() {
 	}
 
 	document.getElementById('chip-toggle').addEventListener('click', () => {
-		followNotebook = !followNotebook;
-		renderNotebookChip();
-		resetRenderWindow();
-		fullRender();
+		setFollowNotebook(!followNotebook);
 	});
 }
 
@@ -466,6 +463,10 @@ function onContainerFocusOut(e) {
 	const editor = e.target;
 	if (!editor.classList.contains('note-editor')) return;
 
+	// The palette takes focus while it is open. Keep the editor alive so the
+	// user lands back in it — and so note-scoped commands still have a target.
+	if (paletteOpen) return;
+
 	// Defer so document.activeElement has settled on the new focus target
 	setTimeout(() => {
 		const noteId = editor.dataset.noteId;
@@ -584,10 +585,455 @@ async function onNewNote() {
 }
 
 // ---------------------------------------------------------------------------
+// Toast
+// ---------------------------------------------------------------------------
+
+let toastTimer = null;
+
+function toast(text) {
+	const el = document.getElementById('fanfold-toast');
+	if (!el) return;
+	el.textContent = text;
+	el.classList.remove('hidden');
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+}
+
+// ---------------------------------------------------------------------------
+// Command palette
+//
+// Opened with Ctrl+/ rather than a bare "/", because a bare slash has to stay
+// typeable inside note bodies — the stream is one big editor, so there is no
+// "outside the text" for a slash to mean something else in.
+// ---------------------------------------------------------------------------
+
+const PALETTE_MAX = 50;
+
+let paletteOpen = false;
+let paletteMode = 'root';        // 'root' | 'notebook'
+let paletteItems = [];
+let paletteIndex = 0;
+let paletteTargetNoteId = null;  // note the pending command will act on
+let paletteRootTarget = null;    // note the command list was built for
+let paletteRestoreId = null;     // editor to hand focus back to on close
+let paletteRestoreRange = null;  // and where its caret was
+let recentFolderIds = [];        // most-recently-used move targets, newest first
+
+// Two-tier match. A whole-query substring hit is what people usually mean, and
+// always outranks a scattered subsequence hit — otherwise greedy matching
+// anchors on the wrong character ("notes" latching onto the n in "Personal"
+// and scoring "Personal / Notes" as if it barely matched). Falling back to a
+// subsequence keeps initialisms like "wl" → "Work / Logs" working.
+// Returns -1 for no match.
+function fuzzyScore(text, query) {
+	const t = String(text).toLowerCase();
+	const q = String(query).toLowerCase().replace(/\s+/g, '');
+	if (!q) return 0;
+
+	const hit = t.indexOf(q);
+	if (hit >= 0) {
+		let score = 100 + q.length * 4;
+		if (hit === 0) score += 30;
+		else if (/[^a-z0-9]/.test(t[hit - 1])) score += 20;
+		return score - Math.min(hit, 20);
+	}
+
+	let score = 0;
+	let from = 0;
+	let prev = -2;
+
+	for (let i = 0; i < q.length; i++) {
+		const at = t.indexOf(q[i], from);
+		if (at < 0) return -1;
+
+		if (at === 0) score += 10;
+		else if (/[^a-z0-9]/.test(t[at - 1])) score += 6;
+		if (at === prev + 1) score += 4;
+		score -= Math.min(at - from, 6);
+
+		prev = at;
+		from = at + 1;
+	}
+	return score;
+}
+
+// Label matches outrank alias matches, so typing "note" prefers /new over a
+// notebook that merely has "note" in its path.
+function itemScore(item, query) {
+	const label = fuzzyScore(item.label, query);
+	const keys = item.keys ? fuzzyScore(item.keys, query) : -1;
+	if (label < 0 && keys < 0) return -1;
+	return Math.max(label < 0 ? -Infinity : label + 3, keys < 0 ? -Infinity : keys);
+}
+
+function folderPath(folder) {
+	const parts = [];
+	const seen = new Set();
+	let cur = folder;
+	while (cur && !seen.has(cur.id)) {
+		seen.add(cur.id);
+		parts.unshift(cur.title || 'Untitled');
+		cur = cur.parent_id ? folderById.get(cur.parent_id) : null;
+	}
+	return parts.join(' / ');
+}
+
+function rememberFolder(folderId) {
+	recentFolderIds = [folderId, ...recentFolderIds.filter(id => id !== folderId)].slice(0, 10);
+}
+
+// What a note-scoped command will act on: the note being edited, else the one
+// selected in Joplin's note list, else whatever is at the top of the viewport —
+// so Ctrl+/ is useful while simply scrolling, without a click first.
+function paletteTarget() {
+	if (activeNoteId) {
+		const n = corpus.find(x => x.id === activeNoteId);
+		if (n) return n;
+	}
+	if (selectedNoteId) {
+		const n = corpus.find(x => x.id === selectedNoteId);
+		if (n) return n;
+	}
+	const container = getContainer();
+	const top = container.getBoundingClientRect().top;
+	for (const card of container.querySelectorAll('.note-card')) {
+		if (card.getBoundingClientRect().bottom > top + 4) {
+			return corpus.find(x => x.id === card.dataset.noteId) || null;
+		}
+	}
+	return null;
+}
+
+function noteLabel(note) {
+	return note.title && note.title.trim() ? note.title.trim() : 'Untitled';
+}
+
+// Resolved once when the palette opens, not per keystroke: the target must not
+// drift while the user is typing, and locating it walks the rendered cards.
+function paletteCommands() {
+	const target = paletteRootTarget;
+	const cmds = [];
+
+	if (target) {
+		cmds.push({
+			label: '/move',
+			keys: 'move notebook folder mv to',
+			desc: `Move “${noteLabel(target)}” to a notebook`,
+			run: () => enterNotebookMode(target.id),
+		});
+	}
+
+	cmds.push({
+		label: '/new',
+		keys: 'new note create add',
+		desc: 'Create a note at the bottom of the stream',
+		run: async () => { await onNewNote(); return { tookFocus: true }; },
+	});
+
+	cmds.push({
+		label: '/search',
+		keys: 'search find filter query',
+		desc: 'Focus the search bar',
+		run: () => {
+			const input = document.getElementById('search-input');
+			if (input) { input.focus(); input.select(); }
+			return { tookFocus: true };
+		},
+	});
+
+	if (currentFolderId) {
+		cmds.push(followNotebook ? {
+			label: '/all',
+			keys: 'all notebooks everything unfilter',
+			desc: 'Show notes from every notebook',
+			run: () => setFollowNotebook(false),
+		} : {
+			label: '/filter',
+			keys: 'filter notebook only',
+			desc: `Show only ${currentFolderTitle || 'the selected notebook'}`,
+			run: () => setFollowNotebook(true),
+		});
+	}
+
+	return cmds;
+}
+
+function notebookItems() {
+	const folders = Array.from(folderById.values());
+	const paths = new Map(folders.map(f => [f.id, folderPath(f)]));
+	const rank = (f) => {
+		const i = recentFolderIds.indexOf(f.id);
+		return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+	};
+
+	folders.sort((a, b) => (rank(a) - rank(b)) || paths.get(a.id).localeCompare(paths.get(b.id)));
+
+	const target = corpus.find(n => n.id === paletteTargetNoteId);
+	return folders.map(f => ({
+		label: paths.get(f.id),
+		keys: f.title || '',
+		desc: target && target.parent_id === f.id ? 'current notebook' : '',
+		run: () => moveNoteToFolder(paletteTargetNoteId, f.id),
+	}));
+}
+
+async function moveNoteToFolder(noteId, folderId) {
+	const note = corpus.find(n => n.id === noteId);
+	const folder = folderById.get(folderId);
+	if (!note || !folder) return;
+	if (note.parent_id === folderId) {
+		toast(`Already in ${folderPath(folder)}`);
+		return;
+	}
+
+	// Flush pending edits first: the re-render below can take this card — and
+	// the editor inside it — out of the stream entirely.
+	if (activeNoteId === noteId) await commitSave(noteId);
+
+	await webviewApi.postMessage({ name: 'moveNote', noteId, folderId });
+	note.parent_id = folderId;
+	rememberFolder(folderId);
+
+	fullRender();
+
+	// If the note just left the filtered view, its editor went with it.
+	if (activeNoteId && !getContainer().querySelector(`.note-editor[data-note-id="${activeNoteId}"]`)) {
+		activeNoteId = null;
+	}
+
+	toast(`Moved “${noteLabel(note)}” to ${folderPath(folder)}`);
+}
+
+function setFollowNotebook(on) {
+	followNotebook = on;
+	renderNotebookChip();
+	resetRenderWindow();
+	fullRender();
+}
+
+function setPaletteContext(text) {
+	const el = document.getElementById('palette-context');
+	if (!el) return;
+	el.textContent = text || '';
+	el.classList.toggle('hidden', !text);
+}
+
+function enterNotebookMode(noteId) {
+	const note = corpus.find(n => n.id === noteId);
+	paletteMode = 'notebook';
+	paletteTargetNoteId = noteId;
+
+	// Refocused because this step can be reached by mouse, and the notebook
+	// list is only usable from the keyboard.
+	const input = document.getElementById('palette-input');
+	input.value = '';
+	input.placeholder = 'Move to notebook…';
+	input.focus();
+	setPaletteContext(note ? `Moving “${noteLabel(note)}”` : '');
+	refilterPalette();
+	refreshFolders();
+
+	return { keepOpen: true };
+}
+
+function backToRoot() {
+	paletteMode = 'root';
+	paletteTargetNoteId = null;
+
+	const input = document.getElementById('palette-input');
+	input.value = '/';
+	input.placeholder = 'Type a command…';
+	input.focus();
+	input.setSelectionRange(1, 1);
+	setPaletteContext('');
+	refilterPalette();
+}
+
+// Notebooks created since startup won't be in folderById; pull a fresh list in
+// the background and repaint if it changed anything.
+async function refreshFolders() {
+	try {
+		const folders = await webviewApi.postMessage({ name: 'getFolders' });
+		if (!folders || !folders.length) return;
+		folderById = new Map(folders.map(f => [f.id, f]));
+		if (paletteOpen && paletteMode === 'notebook') refilterPalette();
+	} catch (e) {
+		// keep the list we already have
+	}
+}
+
+function refilterPalette() {
+	const input = document.getElementById('palette-input');
+	const query = input.value.replace(/^\//, '').trim();
+	const source = paletteMode === 'notebook' ? notebookItems() : paletteCommands();
+
+	if (!query) {
+		paletteItems = source.slice(0, PALETTE_MAX);
+	} else {
+		paletteItems = source
+			.map(item => ({ item, score: itemScore(item, query) }))
+			.filter(r => r.score >= 0)
+			.sort((a, b) => b.score - a.score)
+			.slice(0, PALETTE_MAX)
+			.map(r => r.item);
+	}
+
+	paletteIndex = 0;
+	renderPalette();
+}
+
+function renderPalette() {
+	const listEl = document.getElementById('palette-list');
+	if (!listEl) return;
+
+	if (!paletteItems.length) {
+		listEl.innerHTML = `<div class="palette-empty">${
+			paletteMode === 'notebook' ? 'No notebook matches' : 'No command matches'
+		}</div>`;
+		return;
+	}
+
+	listEl.innerHTML = paletteItems.map((item, i) => `
+<div class="palette-item${i === paletteIndex ? ' active' : ''}" data-i="${i}">
+  <span class="palette-item-label">${esc(item.label)}</span>
+  <span class="palette-item-desc">${esc(item.desc || '')}</span>
+</div>`).join('');
+
+	const active = listEl.querySelector('.palette-item.active');
+	if (active) active.scrollIntoView({ block: 'nearest' });
+}
+
+function movePaletteSelection(delta) {
+	if (!paletteItems.length) return;
+	paletteIndex = (paletteIndex + delta + paletteItems.length) % paletteItems.length;
+	renderPalette();
+}
+
+async function runPaletteItem(item) {
+	if (!item) return;
+
+	let result = null;
+	try {
+		result = await item.run();
+	} catch (e) {
+		toast('Command failed');
+	}
+
+	if (result && result.keepOpen) return;
+	closePalette({ restoreFocus: !(result && result.tookFocus) });
+}
+
+function openPalette() {
+	if (paletteOpen) return;
+	const overlay = document.getElementById('palette-overlay');
+	if (!overlay) return; // opened via the menu command before init finished
+
+	// Recorded before the input steals focus, so the editor — and the caret
+	// inside it — can be handed back afterwards. onContainerFocusOut leaves the
+	// editor alone while the palette is up.
+	paletteRestoreId = activeNoteId;
+	paletteRestoreRange = null;
+	if (activeNoteId) {
+		const sel = window.getSelection();
+		const editor = document.querySelector(`.note-editor[data-note-id="${activeNoteId}"]`);
+		if (editor && sel && sel.rangeCount) {
+			const range = sel.getRangeAt(0);
+			if (editor.contains(range.startContainer)) paletteRestoreRange = range.cloneRange();
+		}
+	}
+
+	paletteOpen = true;
+	paletteMode = 'root';
+	paletteTargetNoteId = null;
+	paletteRootTarget = paletteTarget();
+
+	overlay.classList.remove('hidden');
+
+	const input = document.getElementById('palette-input');
+	input.value = '/';
+	input.placeholder = 'Type a command…';
+	setPaletteContext('');
+	refilterPalette();
+
+	input.focus();
+	// Caret after the slash rather than selecting it — typing continues the
+	// command instead of replacing it.
+	input.setSelectionRange(1, 1);
+}
+
+function closePalette(opts) {
+	if (!paletteOpen) return;
+	paletteOpen = false;
+	paletteMode = 'root';
+	paletteTargetNoteId = null;
+	paletteRootTarget = null;
+	document.getElementById('palette-overlay').classList.add('hidden');
+
+	const restore = opts && opts.restoreFocus && paletteRestoreId && activeNoteId === paletteRestoreId;
+	const range = paletteRestoreRange;
+	paletteRestoreId = null;
+	paletteRestoreRange = null;
+	if (!restore) return;
+
+	const editor = document.querySelector(`.note-editor[data-note-id="${activeNoteId}"]`);
+	if (!editor) return;
+	editor.focus();
+
+	// The card may have been repainted while the palette was up, in which case
+	// the saved range points at detached nodes and focus() alone has to do.
+	if (!range || !editor.contains(range.startContainer)) return;
+	const sel = window.getSelection();
+	sel.removeAllRanges();
+	sel.addRange(range);
+}
+
+function togglePalette() {
+	if (paletteOpen) closePalette({ restoreFocus: true });
+	else openPalette();
+}
+
+function onPaletteKeydown(e) {
+	const input = e.target;
+
+	if (e.key === 'Escape') {
+		e.preventDefault();
+		e.stopPropagation();
+		closePalette({ restoreFocus: true });
+		return;
+	}
+	if (e.key === 'ArrowDown') {
+		e.preventDefault();
+		movePaletteSelection(1);
+		return;
+	}
+	if (e.key === 'ArrowUp') {
+		e.preventDefault();
+		movePaletteSelection(-1);
+		return;
+	}
+	if (e.key === 'Enter') {
+		e.preventDefault();
+		runPaletteItem(paletteItems[paletteIndex]);
+		return;
+	}
+	// Backspacing past an empty notebook filter steps back to the command list
+	// rather than closing outright.
+	if (e.key === 'Backspace' && paletteMode === 'notebook' && !input.value) {
+		e.preventDefault();
+		backToRoot();
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Messages from the plugin
 // ---------------------------------------------------------------------------
 
 webviewApi.onMessage((message) => {
+	if (message.name === 'openPalette') {
+		openPalette();
+		return;
+	}
+
 	if (message.name === 'focusSearch') {
 		const input = document.getElementById('search-input');
 		if (input) {
@@ -666,9 +1112,20 @@ async function pollContext() {
 	}
 }
 
-// Ctrl+F when the webview already has focus
+// Global shortcuts, captured before the editor sees them.
 document.addEventListener('keydown', (e) => {
-	if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+	if (!(e.ctrlKey || e.metaKey)) return;
+
+	// Ctrl+/ — command palette. e.code covers layouts where Ctrl remaps the key.
+	if (e.key === '/' || e.code === 'Slash') {
+		e.preventDefault();
+		e.stopPropagation();
+		togglePalette();
+		return;
+	}
+
+	// Ctrl+F when the webview already has focus
+	if (e.key === 'f' && !paletteOpen) {
 		e.preventDefault();
 		e.stopPropagation();
 		const input = document.getElementById('search-input');
@@ -677,7 +1134,7 @@ document.addEventListener('keydown', (e) => {
 			input.select();
 		}
 	}
-});
+}, true);
 
 // ---------------------------------------------------------------------------
 // Init
@@ -696,6 +1153,15 @@ async function init() {
 <div id="notes-container"><div class="loading">Loading…</div></div>
 <div id="fanfold-bottom-bar">
   <button id="new-note-bottom-btn">+ New note at bottom</button>
+</div>
+<div id="fanfold-toast" class="hidden"></div>
+<div id="palette-overlay" class="hidden">
+  <div id="palette">
+    <div id="palette-context" class="hidden"></div>
+    <input id="palette-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a command…" />
+    <div id="palette-list"></div>
+    <div id="palette-help">↑↓ to choose · Enter to run · Esc to close</div>
+  </div>
 </div>`;
 
 	const searchInput = document.getElementById('search-input');
@@ -706,6 +1172,21 @@ async function init() {
 
 	document.getElementById('new-note-btn').addEventListener('click', onNewNote);
 	document.getElementById('new-note-bottom-btn').addEventListener('click', onNewNote);
+
+	const paletteInput = document.getElementById('palette-input');
+	paletteInput.addEventListener('input', refilterPalette);
+	paletteInput.addEventListener('keydown', onPaletteKeydown);
+
+	document.getElementById('palette-list').addEventListener('click', (e) => {
+		const item = e.target.closest('.palette-item');
+		if (!item) return;
+		paletteIndex = Number(item.dataset.i);
+		runPaletteItem(paletteItems[paletteIndex]);
+	});
+
+	document.getElementById('palette-overlay').addEventListener('mousedown', (e) => {
+		if (e.target.id === 'palette-overlay') closePalette({ restoreFocus: true });
+	});
 
 	const container = getContainer();
 	container.addEventListener('click', onContainerClick);

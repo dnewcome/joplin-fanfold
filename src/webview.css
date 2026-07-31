@@ -260,3 +260,124 @@ html, body {
 	border-color: var(--joplin-color-highlight, #1a73e8);
 	color: var(--joplin-color-highlight, #1a73e8);
 }
+
+/* ---- Toast ---- */
+#fanfold-toast {
+	position: fixed;
+	left: 50%;
+	bottom: 64px;
+	transform: translateX(-50%);
+	max-width: 80%;
+	padding: 8px 14px;
+	border-radius: 6px;
+	background: var(--joplin-color, #333);
+	color: var(--joplin-background-color, #fff);
+	font-size: 12px;
+	box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+	z-index: 40;
+	pointer-events: none;
+}
+
+#fanfold-toast.hidden {
+	display: none;
+}
+
+/* ---- Command palette ---- */
+#palette-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	padding-top: 12vh;
+	background: rgba(0,0,0,0.35);
+}
+
+#palette-overlay.hidden {
+	display: none;
+}
+
+#palette {
+	width: min(560px, 88%);
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--joplin-divider-color, #ccc);
+	border-radius: 8px;
+	background: var(--joplin-background-color, #fff);
+	box-shadow: 0 12px 40px rgba(0,0,0,0.35);
+	overflow: hidden;
+}
+
+#palette-context {
+	padding: 8px 14px 0;
+	font-size: 11px;
+	color: var(--joplin-color-faded, #888);
+}
+
+#palette-context.hidden {
+	display: none;
+}
+
+#palette-input {
+	padding: 12px 14px;
+	border: none;
+	border-bottom: 1px solid var(--joplin-divider-color, #e0e0e0);
+	background: transparent;
+	color: var(--joplin-color, #333);
+	font-size: 15px;
+	outline: none;
+}
+
+#palette-list {
+	max-height: 46vh;
+	overflow-y: auto;
+}
+
+.palette-item {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	padding: 8px 14px;
+	cursor: pointer;
+}
+
+.palette-item.active {
+	background: var(--joplin-color-highlight, #1a73e8);
+	color: #fff;
+}
+
+.palette-item-label {
+	font-size: 13px;
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	max-width: 60%;
+}
+
+.palette-item-desc {
+	font-size: 11px;
+	color: var(--joplin-color-faded, #999);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.palette-item.active .palette-item-desc {
+	color: rgba(255,255,255,0.8);
+}
+
+.palette-empty {
+	padding: 16px 14px;
+	font-size: 12px;
+	color: var(--joplin-color-faded, #999);
+}
+
+#palette-help {
+	padding: 6px 14px;
+	border-top: 1px solid var(--joplin-divider-color, #e8e8e8);
+	background: var(--joplin-background-color2, #fafafa);
+	font-size: 10px;
+	color: var(--joplin-color-faded, #999);
+}
